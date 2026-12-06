@@ -1,0 +1,564 @@
+#!/usr/bin/env bash
+# GDbash - Fast, ranger-style Google Drive CLI file browser in Bash
+
+set -uo pipefail
+
+# --- Colors & Styling ---
+BOLD=$'\033[1m'
+DIM=$'\033[2m'
+CYAN=$'\033[36m'
+GREEN=$'\033[32m'
+YELLOW=$'\033[33m'
+RED=$'\033[31m'
+BLUE=$'\033[34m'
+RESET=$'\033[0m'
+
+# --- Paths & State ---
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/gdbash"
+CREDS_FILE="$CONFIG_DIR/credentials.env"
+TOKENS_FILE="$CONFIG_DIR/tokens.json"
+DOWNLOAD_DIR="${GDBASH_DOWNLOAD_DIR:-$HOME/Downloads/GDbash}"
+STATE_DIR="$(mktemp -d /tmp/gdbash_run.XXXXXX)"
+CACHE_DIR="$STATE_DIR/cache"
+
+mkdir -p "$CONFIG_DIR" "$CACHE_DIR" "$DOWNLOAD_DIR"
+[[ -f "$CREDS_FILE" ]] && source "$CREDS_FILE"
+
+cleanup() {
+  rm -rf "$STATE_DIR" "${CREDS_FILE}.tmp" "${TOKENS_FILE}.tmp"
+}
+trap cleanup EXIT INT TERM
+
+# --- Dependency Check ---
+for cmd in curl jq fzf python3; do
+  if ! command -v "$cmd" >/dev/null 2>&1; then
+    echo "${RED}Missing required dependency:${RESET} $cmd"
+    echo "Install curl, jq, fzf, and python3 first."
+    exit 1
+  fi
+done
+
+# --- Banner ---
+show_banner() {
+  echo -n "${CYAN}${BOLD}"
+  if command -v figlet >/dev/null 2>&1; then
+    figlet -f slant "GDbash" 2>/dev/null || figlet "GDbash"
+  else
+    cat <<'ASCII'
+   __________  __               __  
+  / ____/ __ \/ /_  ____ ______/ /_ 
+ / / __/ / / / __ \/ __ `/ ___/ __ \
+/ /_/ / /_/ / /_/ / /_/ (__  ) / / /
+\____/_____/_.___/\__,_/____/_/ /_/ 
+ASCII
+  fi
+  echo -n "${RESET}"
+}
+
+# --- Auth & Token Management ---
+save_creds() {
+  local cid="$1" csec="$2"
+  touch "$CREDS_FILE" && chmod 600 "$CREDS_FILE"
+  printf 'export GOOGLE_CLIENT_ID=%q\nexport GOOGLE_CLIENT_SECRET=%q\n' "$cid" "$csec" > "${CREDS_FILE}.tmp"
+  mv "${CREDS_FILE}.tmp" "$CREDS_FILE"
+  export GOOGLE_CLIENT_ID="$cid"
+  export GOOGLE_CLIENT_SECRET="$csec"
+}
+
+setup_oauth_client() {
+  echo "${CYAN}${BOLD}Google Cloud OAuth 2.0 Setup (One-Time)${RESET}"
+  echo "  1. Open ${BOLD}https://console.cloud.google.com/apis/credentials${RESET}"
+  echo "  2. Enable the ${BOLD}Google Drive API${RESET}."
+  echo "  3. Create an ${BOLD}OAuth client ID${RESET} (Application type: ${BOLD}Desktop app${RESET})."
+  echo ""
+  local cid csec
+  read -r -p "Paste Google Client ID: " cid
+  read -r -s -p "Paste Google Client Secret (hidden): " csec
+  echo ""
+  if [[ -z "$cid" || -z "$csec" ]]; then
+    echo "${RED}Client ID and Client Secret are required.${RESET}"
+    return 1
+  fi
+  save_creds "$cid" "$csec"
+  echo "${GREEN}✓ Saved OAuth client credentials to $CREDS_FILE${RESET}"
+}
+
+auth_login() {
+  if [[ -z "${GOOGLE_CLIENT_ID:-}" || -z "${GOOGLE_CLIENT_SECRET:-}" ]]; then
+    setup_oauth_client || return 1
+  fi
+
+  echo "${CYAN}${BOLD}Opening browser to sign in with Google Drive...${RESET}"
+  echo "${DIM}Approve access in your browser tab and return here.${RESET}"
+
+  local token_json
+  token_json=$(python3 - "$GOOGLE_CLIENT_ID" "$GOOGLE_CLIENT_SECRET" <<'PY'
+import base64, hashlib, http.server, json, os, socketserver, sys, time, urllib.parse, urllib.request, webbrowser
+
+client_id, client_secret = sys.argv[1], sys.argv[2]
+verifier = base64.urlsafe_b64encode(os.urandom(32)).rstrip(b'=').decode()
+challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()
+auth_code = None
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        global auth_code
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        if 'code' in qs:
+            auth_code = qs['code'][0]
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html')
+            self.end_headers()
+            self.wfile.write(b"<h2>GDbash authenticated!</h2><p>You can close this tab and return to your terminal.</p>")
+        else:
+            self.send_response(400)
+            self.end_headers()
+    def log_message(self, *args):
+        pass
+
+with socketserver.TCPServer(("127.0.0.1", 0), Handler) as httpd:
+    port = httpd.server_address[1]
+    redirect_uri = f"http://127.0.0.1:{port}"
+    params = urllib.parse.urlencode({
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": "https://www.googleapis.com/auth/drive",
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "access_type": "offline",
+        "prompt": "consent",
+    })
+    webbrowser.open(f"https://accounts.google.com/o/oauth2/v2/auth?{params}")
+    while auth_code is None:
+        httpd.handle_request()
+
+post_data = urllib.parse.urlencode({
+    "client_id": client_id,
+    "client_secret": client_secret,
+    "code": auth_code,
+    "code_verifier": verifier,
+    "grant_type": "authorization_code",
+    "redirect_uri": redirect_uri,
+}).encode()
+
+req = urllib.request.Request("https://oauth2.googleapis.com/token", data=post_data, method="POST")
+with urllib.request.urlopen(req, timeout=15) as resp:
+    data = json.loads(resp.read().decode())
+    data["expires_at"] = int(time.time()) + int(data.get("expires_in", 3600)) - 60
+    print(json.dumps(data))
+PY
+)
+
+  if [[ -n "$token_json" ]] && jq -e '.access_token' >/dev/null 2>&1 <<< "$token_json"; then
+    printf '%s\n' "$token_json" > "$TOKENS_FILE"
+    chmod 600 "$TOKENS_FILE"
+    echo "${GREEN}✓ Logged in to Google Drive! Tokens saved to $TOKENS_FILE${RESET}"
+    return 0
+  else
+    echo "${RED}✗ Google Drive authentication failed.${RESET}"
+    return 1
+  fi
+}
+
+get_access_token() {
+  if [[ ! -f "$TOKENS_FILE" ]]; then
+    auth_login || return 1
+  fi
+
+  local now expires_at access_token refresh_token
+  now=$(date +%s)
+  expires_at=$(jq -r '.expires_at // 0' "$TOKENS_FILE")
+  access_token=$(jq -r '.access_token // empty' "$TOKENS_FILE")
+  refresh_token=$(jq -r '.refresh_token // empty' "$TOKENS_FILE")
+
+  if [[ -n "$access_token" && "$now" -lt "$expires_at" ]]; then
+    printf '%s' "$access_token"
+    return 0
+  fi
+
+  if [[ -z "$refresh_token" ]]; then
+    auth_login || return 1
+    jq -r '.access_token' "$TOKENS_FILE"
+    return 0
+  fi
+
+  local refreshed
+  refreshed=$(curl -sS -X POST "https://oauth2.googleapis.com/token" \
+    -d "client_id=${GOOGLE_CLIENT_ID}" \
+    -d "client_secret=${GOOGLE_CLIENT_SECRET}" \
+    -d "refresh_token=${refresh_token}" \
+    -d "grant_type=refresh_token")
+
+  local new_token expires_in
+  new_token=$(jq -r '.access_token // empty' <<< "$refreshed")
+  expires_in=$(jq -r '.expires_in // 3600' <<< "$refreshed")
+
+  if [[ -z "$new_token" ]]; then
+    auth_login || return 1
+    jq -r '.access_token' "$TOKENS_FILE"
+    return 0
+  fi
+
+  local new_exp=$(( now + expires_in - 60 ))
+  jq --arg tok "$new_token" --argjson exp "$new_exp" \
+    '.access_token = $tok | .expires_at = $exp' "$TOKENS_FILE" > "${TOKENS_FILE}.tmp"
+  mv "${TOKENS_FILE}.tmp" "$TOKENS_FILE"
+  chmod 600 "$TOKENS_FILE"
+  printf '%s' "$new_token"
+}
+
+auth_logout() {
+  rm -f "$TOKENS_FILE"
+  echo "${YELLOW}Logged out (removed $TOKENS_FILE).${RESET}"
+}
+
+# --- Google Drive API Helpers ---
+human_size() {
+  local bytes="${1:-0}"
+  [[ -z "$bytes" || "$bytes" == "null" ]] && { printf "-"; return; }
+  awk -v b="$bytes" 'BEGIN {
+    split("B KB MB GB TB", u);
+    i = 1;
+    while (b >= 1024 && i < 5) { b /= 1024; i++ }
+    if (i == 1) printf "%d %s", b, u[i];
+    else printf "%.1f %s", b, u[i];
+  }'
+}
+
+gd_list_folder() {
+  local folder_id="$1"
+  local force_refresh="${2:-0}"
+  local cache_file="$CACHE_DIR/${folder_id}.tsv"
+
+  if (( force_refresh == 0 )) && [[ -f "$cache_file" ]]; then
+    cat "$cache_file"
+    return 0
+  fi
+
+  local token
+  token=$(get_access_token) || return 1
+
+  local query="'${folder_id}' in parents and trashed = false"
+  local resp
+  resp=$(curl -sS -G "https://www.googleapis.com/drive/v3/files" \
+    -H "Authorization: Bearer ${token}" \
+    --data-urlencode "q=${query}" \
+    --data-urlencode "orderBy=folder,name" \
+    --data-urlencode "pageSize=200" \
+    --data-urlencode "fields=files(id,name,mimeType,size,modifiedTime,owners(displayName))")
+
+  if jq -e '.error' >/dev/null 2>&1 <<< "$resp"; then
+    echo "${RED}Drive API Error:${RESET} $(jq -r '.error.message' <<< "$resp")" >&2
+    return 1
+  fi
+
+  : > "$cache_file"
+  while IFS=$'\t' read -r id mime size mod owner name; do
+    [[ -z "$id" ]] && continue
+    local icon="📄" color="$RESET" suffix=""
+    case "$mime" in
+      application/vnd.google-apps.folder)
+        icon="📁"; color="$BLUE$BOLD"; suffix="/" ;;
+      application/vnd.google-apps.document)
+        icon="📝"; color="$CYAN" ;;
+      application/vnd.google-apps.spreadsheet)
+        icon="📊"; color="$GREEN" ;;
+      application/vnd.google-apps.presentation)
+        icon="📽️"; color="$YELLOW" ;;
+      image/*)
+        icon="🖼️" ;;
+      application/pdf)
+        icon="📕" ;;
+      application/zip|application/x-tar|application/gzip)
+        icon="📦" ;;
+    esac
+    local hsize
+    hsize=$(human_size "$size")
+    local display
+    display=$(printf "%s %s%s%s%s  %s(%s)%s" "$icon" "$color" "$name" "$suffix" "$RESET" "$DIM" "$hsize" "$RESET")
+    printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n" \
+      "$id" "$mime" "${size:-0}" "$mod" "$owner" "$name" "$display" >> "$cache_file"
+  done < <(
+    jq -r '.files[]? | [
+      .id,
+      .mimeType,
+      (.size // "0"),
+      (.modifiedTime // "-"),
+      (.owners[0].displayName // "Me"),
+      .name
+    ] | @tsv' <<< "$resp"
+  )
+
+  cat "$cache_file"
+}
+
+# --- Right-Pane Preview Handler (Called by fzf) ---
+gd_preview() {
+  local id="$1" mime="$2" size="$3" mod="$4" owner="$5" name="$6"
+  local BOLD=$'\033[1m' DIM=$'\033[2m' CYAN=$'\033[36m' YELLOW=$'\033[33m' BLUE=$'\033[34m' RESET=$'\033[0m'
+
+  if [[ "$id" == "__PARENT__" ]]; then
+    echo "${YELLOW}${BOLD}Parent Directory (..)${RESET}"
+    echo "${DIM}Press Enter or Left Arrow (←) to move up one level.${RESET}"
+    return 0
+  fi
+
+  if [[ "$mime" == "application/vnd.google-apps.folder" ]]; then
+    echo "${BLUE}${BOLD}📂 Folder: ${name}${RESET}"
+    echo "${DIM}Modified: ${mod} • Owner: ${owner}${RESET}"
+    echo "────────────────────────────────────────────"
+    local items
+    items=$(gd_list_folder "$id" 0 2>/dev/null | head -n 25)
+    if [[ -z "$items" ]]; then
+      echo "${DIM}(Empty folder)${RESET}"
+    else
+      awk -F'\t' '{print "  " $7}' <<< "$items"
+    fi
+    return 0
+  fi
+
+  local hsize
+  hsize=$(human_size "$size")
+  echo "${CYAN}${BOLD}Name:${RESET}     $name"
+  echo "${CYAN}${BOLD}Type:${RESET}     $mime"
+  echo "${CYAN}${BOLD}Size:${RESET}     $hsize"
+  echo "${CYAN}${BOLD}Modified:${RESET} $mod"
+  echo "${CYAN}${BOLD}Owner:${RESET}    $owner"
+  echo "────────────────────────────────────────────"
+
+  local token
+  token=$(get_access_token 2>/dev/null) || return 0
+
+  if [[ "$mime" == "application/vnd.google-apps.document" ]]; then
+    echo "${YELLOW}${DIM}[Live Text Preview]${RESET}"
+    curl -sS -H "Authorization: Bearer ${token}" \
+      "https://www.googleapis.com/drive/v3/files/${id}/export?mimeType=text/plain" | head -n 35
+  elif [[ "$mime" == text/* || "$mime" == "application/json" || "$mime" == "application/xml" ]]; then
+    echo "${YELLOW}${DIM}[File Content Preview]${RESET}"
+    curl -sS -H "Authorization: Bearer ${token}" -H "Range: bytes=0-4096" \
+      "https://www.googleapis.com/drive/v3/files/${id}?alt=media" | head -n 35
+  else
+    echo "${DIM}Binary or Google Workspace file. Press Ctrl+D to download.${RESET}"
+  fi
+}
+
+# --- Download & Upload ---
+gd_download_item() {
+  local id="$1" mime="$2" name="$3"
+  [[ "$id" == "__PARENT__" || "$mime" == "application/vnd.google-apps.folder" ]] && return 0
+
+  local token
+  token=$(get_access_token) || return 1
+
+  local export_mime="" ext=""
+  case "$mime" in
+    application/vnd.google-apps.document)
+      export_mime="application/pdf"; ext=".pdf" ;;
+    application/vnd.google-apps.spreadsheet)
+      export_mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"; ext=".xlsx" ;;
+    application/vnd.google-apps.presentation)
+      export_mime="application/vnd.openxmlformats-officedocument.presentationml.presentation"; ext=".pptx" ;;
+  esac
+
+  local out_path="$DOWNLOAD_DIR/${name}${ext}"
+  printf "${CYAN}Downloading:${RESET} %s -> %s ... " "$name" "$out_path"
+
+  if [[ -n "$export_mime" ]]; then
+    curl -sS -f -H "Authorization: Bearer ${token}" \
+      "https://www.googleapis.com/drive/v3/files/${id}/export?mimeType=${export_mime}" \
+      -o "$out_path"
+  else
+    curl -sS -f -H "Authorization: Bearer ${token}" \
+      "https://www.googleapis.com/drive/v3/files/${id}?alt=media" \
+      -o "$out_path"
+  fi
+
+  if (( $? == 0 )); then
+    echo "${GREEN}✓ Done${RESET}"
+  else
+    echo "${RED}✗ Failed${RESET}"
+  fi
+}
+
+gd_upload_interactive() {
+  local parent_id="$1"
+  local picked
+  picked=$(find . -maxdepth 3 -type f ! -path '*/.*' 2>/dev/null | sed 's|^\./||' | fzf \
+    --multi \
+    --height=50% \
+    --layout=reverse \
+    --border=rounded \
+    --prompt="Upload file(s) > " \
+    --header="Space: select multiple  •  Enter: upload to current Drive folder  •  Esc: cancel" \
+    --bind="space:toggle+down")
+
+  [[ -z "$picked" ]] && return 0
+
+  local token
+  token=$(get_access_token) || return 1
+
+  while IFS= read -r filepath; do
+    [[ -z "$filepath" || ! -f "$filepath" ]] && continue
+    local fname
+    fname=$(basename "$filepath")
+    printf "${CYAN}Uploading:${RESET} %s ... " "$fname"
+
+    local boundary="-------GDbashBoundary$(date +%s%N)"
+    local meta_json
+    meta_json=$(jq -nc --arg name "$fname" --arg parent "$parent_id" '{name: $name, parents: [$parent]}')
+
+    local body_file="$STATE_DIR/upload_body.bin"
+    {
+      printf -- "--%s\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n%s\r\n" "$boundary" "$meta_json"
+      printf -- "--%s\r\nContent-Type: application/octet-stream\r\n\r\n" "$boundary"
+      cat "$filepath"
+      printf -- "\r\n--%s--\r\n" "$boundary"
+    } > "$body_file"
+
+    local resp
+    resp=$(curl -sS -X POST "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart" \
+      -H "Authorization: Bearer ${token}" \
+      -H "Content-Type: multipart/related; boundary=${boundary}" \
+      --data-binary @"$body_file")
+
+    if jq -e '.id' >/dev/null 2>&1 <<< "$resp"; then
+      echo "${GREEN}✓ Uploaded${RESET}"
+    else
+      echo "${RED}✗ Failed ($(jq -r '.error.message // "unknown error"' <<< "$resp"))${RESET}"
+    fi
+  done <<< "$picked"
+
+  rm -f "$CACHE_DIR/${parent_id}.tsv"
+  read -r -p "Press Enter to return to browser... " _
+}
+
+# --- Main Browser Loop ---
+browse_drive() {
+  local -a STACK_IDS=("root")
+  local -a STACK_NAMES=("My Drive")
+  local force_refresh=0
+
+  local banner_str
+  banner_str=$(show_banner)
+
+  while true; do
+    local depth=${#STACK_IDS[@]}
+    local cur_id="${STACK_IDS[$((depth - 1))]}"
+    local breadcrumb
+    breadcrumb=$(IFS='/'; echo "/${STACK_NAMES[*]}")
+
+    local rows=""
+    if (( depth > 1 )); then
+      rows+="__PARENT__\tfolder\t0\t-\t-\t..\t${YELLOW}${BOLD}📁 ../${RESET}"$'\n'
+    fi
+
+    local listing
+    listing=$(gd_list_folder "$cur_id" "$force_refresh") || {
+      read -r -p "Press Enter to retry or Ctrl+C to exit... " _
+      continue
+    }
+    force_refresh=0
+    rows+="$listing"
+
+    local header_text="${banner_str}"$'\n'"  ${BOLD}Path:${RESET} ${CYAN}${breadcrumb}${RESET}"$'\n'"  ${DIM}[↑/↓] Move  [→/Enter] Open  [←] Back  [Space] Select  [Ctrl+D] Download  [Ctrl+U] Upload  [Ctrl+R] Refresh${RESET}"
+
+    local selection
+    selection=$(printf "%s" "$rows" | fzf \
+      --multi \
+      --ansi \
+      --layout=reverse \
+      --border=rounded \
+      --delimiter='\t' \
+      --with-nth=7 \
+      --header="$header_text" \
+      --prompt="Filter > " \
+      --pointer="▶" \
+      --marker="✓" \
+      --expect="right,left,enter,ctrl-d,ctrl-u,ctrl-r" \
+      --bind="space:toggle+down" \
+      --preview="bash \"$0\" __preview {1} {2} {3} {4} {5} {6}" \
+      --preview-window="right:52%:wrap")
+
+    [[ -z "$selection" ]] && break
+
+    local key
+    key=$(sed -n '1p' <<< "$selection")
+    local items
+    items=$(sed -n '2,$p' <<< "$selection")
+
+    case "$key" in
+      left)
+        if (( depth > 1 )); then
+          unset 'STACK_IDS[$((depth - 1))]'
+          unset 'STACK_NAMES[$((depth - 1))]'
+          STACK_IDS=("${STACK_IDS[@]}")
+          STACK_NAMES=("${STACK_NAMES[@]}")
+        fi
+        ;;
+      ctrl-r)
+        force_refresh=1
+        ;;
+      ctrl-u)
+        gd_upload_interactive "$cur_id"
+        force_refresh=1
+        ;;
+      ctrl-d)
+        while IFS=$'\t' read -r id mime size mod owner name _; do
+          [[ -z "$id" ]] && continue
+          gd_download_item "$id" "$mime" "$name"
+        done <<< "$items"
+        read -r -p "Press Enter to continue... " _
+        ;;
+      right|enter|"")
+        local first_row
+        first_row=$(head -n 1 <<< "$items")
+        IFS=$'\t' read -r id mime size mod owner name _ <<< "$first_row"
+        if [[ "$id" == "__PARENT__" ]]; then
+          unset 'STACK_IDS[$((depth - 1))]'
+          unset 'STACK_NAMES[$((depth - 1))]'
+          STACK_IDS=("${STACK_IDS[@]}")
+          STACK_NAMES=("${STACK_NAMES[@]}")
+        elif [[ "$mime" == "application/vnd.google-apps.folder" ]]; then
+          STACK_IDS+=("$id")
+          STACK_NAMES+=("$name")
+        else
+          gd_download_item "$id" "$mime" "$name"
+          read -r -p "Press Enter to continue... " _
+        fi
+        ;;
+    esac
+  done
+}
+
+# --- Entrypoint ---
+main() {
+  case "${1:-}" in
+    __preview)
+      shift
+      gd_preview "$@"
+      exit 0
+      ;;
+    auth)
+      case "${2:-login}" in
+        login)  auth_login; exit $? ;;
+        logout) auth_logout; exit 0 ;;
+        *)
+          echo "Usage: gdbash auth [login|logout]"
+          exit 1
+          ;;
+      esac
+      ;;
+    --help|-h)
+      show_banner
+      echo "Usage: gdbash [auth login | auth logout]"
+      echo "Downloads save to: $DOWNLOAD_DIR (override with GDBASH_DOWNLOAD_DIR)"
+      exit 0
+      ;;
+  esac
+
+  get_access_token >/dev/null || exit 1
+  browse_drive
+}
+
+main "$@"
