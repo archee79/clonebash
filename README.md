@@ -1,6 +1,6 @@
 # GDbash
 
-A fast, keyboard-driven, `ranger`-style Google Drive CLI file browser written in Bash. Built on `fzf`, `curl`, and `jq` with OAuth 2.0 + PKCE authentication and live two-pane previews.
+A fast, keyboard-driven, `ranger`-style Google Drive CLI file browser written in Bash. Built on `fzf`, `curl`, and `jq` with OAuth 2.0 + PKCE authentication, live two-pane previews, and a built-in self-updater.
 
     __________  __               __  
    / ____/ __ \/ /_  ____ ______/ /_ 
@@ -12,14 +12,17 @@ A fast, keyboard-driven, `ranger`-style Google Drive CLI file browser written in
 
 * **`ranger`-Style Navigation:** Browse folders smoothly with arrow keys (`↑`, `↓`, `←`, `→`) and `Enter`—no vim keybindings required.
 * **Two-Pane Live Preview:** View folder contents, file metadata (size, modified date, owner), live plain-text exports of Google Docs, and content snippets for text/JSON/XML files right inside the terminal.
-* **Batch Selection & Downloads:** Mark multiple files with `Space` and download them in bulk (`Ctrl+D`). Automatically exports Google Workspace files:
+* **Batch Selection & Downloads (`Ctrl+D`):** Mark multiple files with `Space` and download them in bulk. Automatically exports Google Workspace files:
   * Google Docs → `.pdf`
   * Google Sheets → `.xlsx`
   * Google Slides → `.pptx`
 * **Two-Step Subfolder Uploads (`Ctrl+U`):**
   1. **Local `ranger`-style file picker:** Navigate local directories with `←`/`→` and mark multiple files with `Space`.
   2. **Google Drive destination picker:** Choose the `[Current]` open folder, `/ (My Drive)`, or any subfolder in your Drive before uploading.
+* **Folder & File Management:** Create new folders inside the active directory (`Ctrl+N`) and move single or multi-selected files and folders to Google Drive Trash (`Ctrl+X`) with confirmation.
+* **Global Google Drive Search (`Ctrl+S`):** Search across your entire Drive by name, preview matches, download files, or jump straight into a matching folder.
 * **Fast Session Caching:** Directory listings are cached per session in `/tmp` for instant back-and-forth navigation, with on-demand refresh (`Ctrl+R`).
+* **Built-in Self-Updater (`gdbash update`):** Pulls and installs the latest release directly from GitHub.
 * **Secure OAuth 2.0 + PKCE:** Authenticates locally via a temporary loopback HTTP listener with automatic token refresh.
 
 ---
@@ -86,6 +89,7 @@ Launch the browser:
 | Command | Description |
 | :--- | :--- |
 | `gdbash` | Launch the interactive Google Drive file browser |
+| `gdbash update` | Update `gdbash` to the latest version from GitHub |
 | `gdbash auth login` | Re-run OAuth 2.0 browser authentication |
 | `gdbash auth logout` | Remove saved tokens (`~/.config/gdbash/tokens.json`) |
 | `gdbash --help` | Display usage info and download directory path |
@@ -99,9 +103,12 @@ Launch the browser:
 | `↑` / `↓` | Move selection up or down |
 | `→` or `Enter` | Open highlighted folder (or download single highlighted file) |
 | `←` | Go back to parent folder (`../`) |
-| `Space` | Toggle multi-select on files |
+| `Space` | Toggle multi-select on files and folders |
 | `Ctrl+D` | Download / export all selected files |
 | `Ctrl+U` | Launch two-step local file & Drive subfolder uploader |
+| `Ctrl+N` | Create a new folder in the current Drive directory |
+| `Ctrl+X` | Move selected file(s) or folder(s) to Google Drive Trash |
+| `Ctrl+S` | Global search across Google Drive |
 | `Ctrl+R` | Force refresh current folder cache |
 | `Esc` / `Ctrl+C` | Quit `GDbash` |
 
@@ -126,6 +133,11 @@ Launch the browser:
 ---
 
 ## License
+
+This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
+
+LICENSE (Copy-Pasteable)
+Plaintext
 
 MIT License
 

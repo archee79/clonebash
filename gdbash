@@ -3,6 +3,8 @@
 
 set -uo pipefail
 
+REPO_RAW_URL="https://raw.githubusercontent.com/archee79/gdbash/main/gdbash"
+
 # --- Colors & Styling ---
 BOLD=$'\033[1m'
 DIM=$'\033[2m'
@@ -53,6 +55,42 @@ show_banner() {
 ASCII
   fi
   echo -n "${RESET}"
+}
+
+# --- Self-Updater ---
+self_update() {
+  local target_script
+  target_script=$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || printf '%s' "$0")
+
+  echo "${CYAN}${BOLD}Updating GDbash from GitHub...${RESET}"
+  echo "${DIM}Source: ${REPO_RAW_URL}${RESET}"
+  echo "${DIM}Target: ${target_script}${RESET}"
+
+  local tmp_script="$STATE_DIR/gdbash.update"
+  if ! curl -fsSL "$REPO_RAW_URL" -o "$tmp_script"; then
+    echo "${RED}✗ Failed to download update from GitHub.${RESET}"
+    return 1
+  fi
+
+  if ! head -n 1 "$tmp_script" | grep -q '^#!/usr/bin/env bash'; then
+    echo "${RED}✗ Downloaded file failed validation (unexpected header).${RESET}"
+    return 1
+  fi
+
+  if cmp -s "$tmp_script" "$target_script"; then
+    echo "${GREEN}✓ GDbash is already up to date!${RESET}"
+    return 0
+  fi
+
+  chmod +x "$tmp_script"
+  if mv "$tmp_script" "$target_script" 2>/dev/null; then
+    echo "${GREEN}✓ GDbash updated successfully!${RESET}"
+  else
+    echo "${YELLOW}Elevated permissions required to overwrite ${target_script}...${RESET}"
+    sudo mv "$tmp_script" "$target_script" && sudo chmod +x "$target_script" \
+      && echo "${GREEN}✓ GDbash updated successfully!${RESET}" \
+      || { echo "${RED}✗ Update failed.${RESET}"; return 1; }
+  fi
 }
 
 # --- Auth & Token Management ---
@@ -226,6 +264,45 @@ human_size() {
   }'
 }
 
+format_drive_rows() {
+  local resp="$1"
+  while IFS=$'\t' read -r id mime size mod owner name; do
+    [[ -z "$id" ]] && continue
+    local icon="📄" color="$RESET" suffix=""
+    case "$mime" in
+      application/vnd.google-apps.folder)
+        icon="📁"; color="$BLUE$BOLD"; suffix="/" ;;
+      application/vnd.google-apps.document)
+        icon="📝"; color="$CYAN" ;;
+      application/vnd.google-apps.spreadsheet)
+        icon="📊"; color="$GREEN" ;;
+      application/vnd.google-apps.presentation)
+        icon="📽️"; color="$YELLOW" ;;
+      image/*)
+        icon="🖼️" ;;
+      application/pdf)
+        icon="📕" ;;
+      application/zip|application/x-tar|application/gzip)
+        icon="📦" ;;
+    esac
+    local hsize
+    hsize=$(human_size "$size")
+    local display
+    display=$(printf "%s %s%s%s%s  %s(%s)%s" "$icon" "$color" "$name" "$suffix" "$RESET" "$DIM" "$hsize" "$RESET")
+    printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n" \
+      "$id" "$mime" "${size:-0}" "$mod" "$owner" "$name" "$display"
+  done < <(
+    jq -r '.files[]? | [
+      .id,
+      .mimeType,
+      (.size // "0"),
+      (.modifiedTime // "-"),
+      (.owners[0].displayName // "Me"),
+      .name
+    ] | @tsv' <<< "$resp"
+  )
+}
+
 gd_list_folder() {
   local folder_id="$1"
   local force_refresh="${2:-0}"
@@ -253,43 +330,7 @@ gd_list_folder() {
     return 1
   fi
 
-  : > "$cache_file"
-  while IFS=$'\t' read -r id mime size mod owner name; do
-    [[ -z "$id" ]] && continue
-    local icon="📄" color="$RESET" suffix=""
-    case "$mime" in
-      application/vnd.google-apps.folder)
-        icon="📁"; color="$BLUE$BOLD"; suffix="/" ;;
-      application/vnd.google-apps.document)
-        icon="📝"; color="$CYAN" ;;
-      application/vnd.google-apps.spreadsheet)
-        icon="📊"; color="$GREEN" ;;
-      application/vnd.google-apps.presentation)
-        icon="📽️"; color="$YELLOW" ;;
-      image/*)
-        icon="🖼️" ;;
-      application/pdf)
-        icon="📕" ;;
-      application/zip|application/x-tar|application/gzip)
-        icon="📦" ;;
-    esac
-    local hsize
-    hsize=$(human_size "$size")
-    local display
-    display=$(printf "%s %s%s%s%s  %s(%s)%s" "$icon" "$color" "$name" "$suffix" "$RESET" "$DIM" "$hsize" "$RESET")
-    printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n" \
-      "$id" "$mime" "${size:-0}" "$mod" "$owner" "$name" "$display" >> "$cache_file"
-  done < <(
-    jq -r '.files[]? | [
-      .id,
-      .mimeType,
-      (.size // "0"),
-      (.modifiedTime // "-"),
-      (.owners[0].displayName // "Me"),
-      .name
-    ] | @tsv' <<< "$resp"
-  )
-
+  format_drive_rows "$resp" > "$cache_file"
   cat "$cache_file"
 }
 
@@ -340,6 +381,164 @@ gd_preview() {
       "https://www.googleapis.com/drive/v3/files/${id}?alt=media" | head -n 35
   else
     echo "${DIM}Binary or Google Workspace file. Press Ctrl+D to download.${RESET}"
+  fi
+}
+
+# --- New Folder (Ctrl+N), Delete/Trash (Ctrl+X) & Global Search (Ctrl+S) ---
+gd_create_folder() {
+  local parent_id="$1"
+  local folder_name
+  echo ""
+  read -r -p "${CYAN}${BOLD}New folder name:${RESET} " folder_name
+  [[ -z "$folder_name" ]] && return 0
+
+  local token
+  token=$(get_access_token) || return 1
+
+  local payload
+  payload=$(jq -nc --arg name "$folder_name" --arg parent "$parent_id" \
+    '{name: $name, mimeType: "application/vnd.google-apps.folder", parents: [$parent]}')
+
+  local resp
+  resp=$(curl -sS -X POST "https://www.googleapis.com/drive/v3/files" \
+    -H "Authorization: Bearer ${token}" \
+    -H "Content-Type: application/json" \
+    -d "$payload")
+
+  if jq -e '.id' >/dev/null 2>&1 <<< "$resp"; then
+    echo "${GREEN}✓ Created folder:${RESET} $folder_name"
+    rm -f "$CACHE_DIR/${parent_id}.tsv"
+  else
+    echo "${RED}✗ Failed to create folder ($(jq -r '.error.message // "unknown error"' <<< "$resp"))${RESET}"
+    read -r -p "Press Enter to continue... " _
+  fi
+}
+
+gd_trash_items() {
+  local items="$1"
+  local cur_folder_id="$2"
+
+  # Filter out __PARENT__ placeholder
+  local valid_items
+  valid_items=$(awk -F'\t' '$1 != "__PARENT__" && $1 != ""' <<< "$items")
+  [[ -z "$valid_items" ]] && return 0
+
+  local count
+  count=$(wc -l <<< "$valid_items" | tr -d ' ')
+  echo ""
+  echo "${YELLOW}${BOLD}Move ${count} selected item(s)/folder(s) to Google Drive Trash:${RESET}"
+  while IFS=$'\t' read -r id mime _ _ _ name _; do
+    if [[ "$mime" == "application/vnd.google-apps.folder" ]]; then
+      echo "  📁 ${BLUE}${name}/${RESET}"
+    else
+      echo "  📄 ${name}"
+    fi
+  done <<< "$valid_items"
+
+  local confirm
+  read -r -p "${RED}${BOLD}Confirm move to Trash? [y/N]:${RESET} " confirm
+  [[ ! "$confirm" =~ ^[Yy]$ ]] && return 0
+
+  local token
+  token=$(get_access_token) || return 1
+
+  while IFS=$'\t' read -r id mime _ _ _ name _; do
+    [[ -z "$id" ]] && continue
+    printf "${YELLOW}Trashing:${RESET} %s ... " "$name"
+    local resp
+    resp=$(curl -sS -X PATCH "https://www.googleapis.com/drive/v3/files/${id}" \
+      -H "Authorization: Bearer ${token}" \
+      -H "Content-Type: application/json" \
+      -d '{"trashed": true}')
+
+    if jq -e '.id' >/dev/null 2>&1 <<< "$resp"; then
+      echo "${GREEN}✓ Moved to Trash${RESET}"
+      rm -f "$CACHE_DIR/${id}.tsv"
+    else
+      echo "${RED}✗ Failed ($(jq -r '.error.message // "unknown error"' <<< "$resp"))${RESET}"
+    fi
+  done <<< "$valid_items"
+
+  rm -f "$CACHE_DIR/${cur_folder_id}.tsv"
+  read -r -p "Press Enter to continue... " _
+}
+
+gd_global_search() {
+  local term
+  echo ""
+  read -r -p "${CYAN}${BOLD}Global Drive search:${RESET} " term
+  [[ -z "$term" ]] && return 1
+
+  local token
+  token=$(get_access_token) || return 1
+
+  local escaped_term="${term//\'/\\\'}"
+  local query="name contains '${escaped_term}' and trashed = false"
+
+  local resp
+  resp=$(curl -sS -G "https://www.googleapis.com/drive/v3/files" \
+    -H "Authorization: Bearer ${token}" \
+    --data-urlencode "q=${query}" \
+    --data-urlencode "orderBy=folder,modifiedTime desc" \
+    --data-urlencode "pageSize=100" \
+    --data-urlencode "fields=files(id,name,mimeType,size,modifiedTime,owners(displayName))")
+
+  if jq -e '.error' >/dev/null 2>&1 <<< "$resp"; then
+    echo "${RED}Search Error:${RESET} $(jq -r '.error.message' <<< "$resp")" >&2
+    read -r -p "Press Enter to continue... " _
+    return 1
+  fi
+
+  local results
+  results=$(format_drive_rows "$resp")
+  if [[ -z "$results" ]]; then
+    echo "${YELLOW}No files or folders matched '${term}'.${RESET}"
+    read -r -p "Press Enter to continue... " _
+    return 1
+  fi
+
+  local selection
+  selection=$(printf "%s" "$results" | fzf \
+    --multi \
+    --ansi \
+    --layout=reverse \
+    --border=rounded \
+    --delimiter='\t' \
+    --with-nth=7 \
+    --header="Search results for: ${CYAN}${term}${RESET}  •  [Enter] Open Folder / Download  [Ctrl+D] Download  [Esc] Back" \
+    --prompt="Search Filter > " \
+    --pointer="▶" \
+    --marker="✓" \
+    --expect="enter,ctrl-d" \
+    --bind="space:toggle+down" \
+    --preview="bash \"$0\" __preview {1} {2} {3} {4} {5} {6}" \
+    --preview-window="right:52%:wrap")
+
+  [[ -z "$selection" ]] && return 1
+
+  local key items
+  key=$(sed -n '1p' <<< "$selection")
+  items=$(sed -n '2,$p' <<< "$selection")
+
+  if [[ "$key" == "ctrl-d" ]]; then
+    while IFS=$'\t' read -r id mime size mod owner name _; do
+      [[ -z "$id" ]] && continue
+      gd_download_item "$id" "$mime" "$name"
+    done <<< "$items"
+    read -r -p "Press Enter to continue... " _
+    return 1
+  fi
+
+  local first_row
+  first_row=$(head -n 1 <<< "$items")
+  IFS=$'\t' read -r id mime size mod owner name _ <<< "$first_row"
+  if [[ "$mime" == "application/vnd.google-apps.folder" ]]; then
+    printf "%s\t%s\n" "$id" "$name"
+    return 0
+  else
+    gd_download_item "$id" "$mime" "$name"
+    read -r -p "Press Enter to continue... " _
+    return 1
   fi
 }
 
@@ -556,7 +755,7 @@ browse_drive() {
     force_refresh=0
     rows+="$listing"
 
-    local header_text="${banner_str}"$'\n'"  ${BOLD}Path:${RESET} ${CYAN}${breadcrumb}${RESET}"$'\n'"  ${DIM}[↑/↓] Move  [→/Enter] Open  [←] Back  [Space] Select  [Ctrl+D] Download  [Ctrl+U] Upload  [Ctrl+R] Refresh${RESET}"
+    local header_text="${banner_str}"$'\n'"  ${BOLD}Path:${RESET} ${CYAN}${breadcrumb}${RESET}"$'\n'"  ${DIM}[↑/↓] Move  [→/Enter] Open  [←] Back  [Space] Select  [Ctrl+D] Download  [Ctrl+U] Upload  [Ctrl+N] New Folder  [Ctrl+X] Delete  [Ctrl+S] Search  [Ctrl+R] Refresh${RESET}"
 
     local selection
     selection=$(printf "%s" "$rows" | fzf \
@@ -570,7 +769,7 @@ browse_drive() {
       --prompt="Filter > " \
       --pointer="▶" \
       --marker="✓" \
-      --expect="right,left,enter,ctrl-d,ctrl-u,ctrl-r" \
+      --expect="right,left,enter,ctrl-d,ctrl-u,ctrl-n,ctrl-x,ctrl-s,ctrl-r" \
       --bind="space:toggle+down" \
       --preview="bash \"$0\" __preview {1} {2} {3} {4} {5} {6}" \
       --preview-window="right:52%:wrap")
@@ -593,6 +792,25 @@ browse_drive() {
         ;;
       ctrl-r)
         force_refresh=1
+        ;;
+      ctrl-n)
+        gd_create_folder "$cur_id"
+        force_refresh=1
+        ;;
+      ctrl-x)
+        gd_trash_items "$items" "$cur_id"
+        force_refresh=1
+        ;;
+      ctrl-s)
+        local jump_target
+        if jump_target=$(gd_global_search); then
+          local jump_id jump_name
+          IFS=$'\t' read -r jump_id jump_name <<< "$jump_target"
+          if [[ -n "$jump_id" ]]; then
+            STACK_IDS+=("$jump_id")
+            STACK_NAMES+=("$jump_name")
+          fi
+        fi
         ;;
       ctrl-u)
         gd_upload_interactive "$cur_id" "$cur_name"
@@ -634,6 +852,10 @@ main() {
       gd_preview "$@"
       exit 0
       ;;
+    update)
+      self_update
+      exit $?
+      ;;
     auth)
       case "${2:-login}" in
         login)  auth_login; exit $? ;;
@@ -646,7 +868,7 @@ main() {
       ;;
     --help|-h)
       show_banner
-      echo "Usage: gdbash [auth login | auth logout]"
+      echo "Usage: gdbash [auth login | auth logout | update]"
       echo "Downloads save to: $DOWNLOAD_DIR (override with GDBASH_DOWNLOAD_DIR)"
       exit 0
       ;;
