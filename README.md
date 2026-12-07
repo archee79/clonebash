@@ -69,7 +69,7 @@ sudo pacman -S curl jq fzf python figlet
 1. Clone the repository and make the script executable:
 
 ```bash
-git clone [https://github.com/archee79/gdbash.git](https://github.com/archee79/gdbash.git)
+git clone https://github.com/archee79/gdbash.git
 cd gdbash
 chmod +x gdbash
 ```
