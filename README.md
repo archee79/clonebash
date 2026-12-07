@@ -2,11 +2,15 @@
 
 A fast, keyboard-driven, `ranger`-style Google Drive CLI file browser written in Bash. Built on `fzf`, `curl`, and `jq` with OAuth 2.0 + PKCE authentication, live two-pane previews, and a built-in self-updater.
 
-    __________  __               __  
-   / ____/ __ \/ /_  ____ ______/ /_ 
-  / / __/ / / / __ \/ __ `/ ___/ __ \
- / /_/ / /_/ / /_/ / /_/ (__  ) / / /
- \____/_____/_.___/\__,_/____/_/ /_/ 
+```text
+   __________  __               __  
+  / ____/ __ \/ /_  ____ ______/ /_ 
+ / / __/ / / / __ \/ __ `/ ___/ __ \
+/ /_/ / /_/ / /_/ / /_/ (__  ) / / /
+\____/_____/_.___/\__,_/____/_/ /_/ 
+```
+
+---
 
 ## Features
 
@@ -42,15 +46,21 @@ Ensure the following tools are installed on your system:
 
 **Debian / Ubuntu:**
 
-    sudo apt update && sudo apt install -y curl jq fzf python3 figlet
+```bash
+sudo apt update && sudo apt install -y curl jq fzf python3 figlet
+```
 
 **macOS (Homebrew):**
 
-    brew install curl jq fzf python figlet
+```bash
+brew install curl jq fzf python figlet
+```
 
 **Arch Linux:**
 
-    sudo pacman -S curl jq fzf python figlet
+```bash
+sudo pacman -S curl jq fzf python figlet
+```
 
 ---
 
@@ -58,13 +68,17 @@ Ensure the following tools are installed on your system:
 
 1. Clone the repository and make the script executable:
 
-       git clone https://github.com/archee79/gdbash.git
-       cd gdbash
-       chmod +x gdbash
+```bash
+git clone [https://github.com/archee79/gdbash.git](https://github.com/archee79/gdbash.git)
+cd gdbash
+chmod +x gdbash
+```
 
 2. *(Optional)* Move or symlink `gdbash` into your `$PATH`:
 
-       sudo ln -s "$(pwd)/gdbash" /usr/local/bin/gdbash
+```bash
+sudo ln -s "$(pwd)/gdbash" /usr/local/bin/gdbash
+```
 
 ---
 
@@ -82,7 +96,9 @@ Ensure the following tools are installed on your system:
 
 Launch the browser:
 
-    ./gdbash
+```bash
+./gdbash
+```
 
 ### CLI Commands
 
