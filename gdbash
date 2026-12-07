@@ -381,23 +381,117 @@ gd_download_item() {
   fi
 }
 
-gd_upload_interactive() {
-  local parent_id="$1"
-  local picked
-  picked=$(find . -maxdepth 3 -type f ! -path '*/.*' 2>/dev/null | sed 's|^\./||' | fzf \
-    --multi \
-    --height=50% \
-    --layout=reverse \
-    --border=rounded \
-    --prompt="Upload file(s) > " \
-    --header="Space: select multiple  •  Enter: upload to current Drive folder  •  Esc: cancel" \
-    --bind="space:toggle+down")
+pick_local_files() {
+  local local_dir="${1:-$PWD}"
+  local selected=""
 
-  [[ -z "$picked" ]] && return 0
+  while true; do
+    local items
+    items=$(
+      echo "../"
+      find "$local_dir" -mindepth 1 -maxdepth 1 -type d -not -name '.*' -printf "%f/\n" 2>/dev/null | sort
+      find "$local_dir" -mindepth 1 -maxdepth 1 -type f -not -name '.*' -printf "%f\n" 2>/dev/null | sort
+    )
+
+    local out
+    out=$(echo "$items" | fzf \
+      --multi \
+      --layout=reverse \
+      --border=rounded \
+      --pointer="▶" \
+      --marker="✓" \
+      --header="Local: $local_dir  •  [←/→] Nav  [Space] Mark  [Enter] Confirm  [Esc] Cancel" \
+      --prompt="Select file(s) > " \
+      --bind="space:toggle+down" \
+      --bind="right:accept" \
+      --bind="left:pos(1)+accept" \
+      --expect="right,left,enter" \
+      --preview="
+        ITEM=\"$local_dir/{}\"
+        if [[ -d \"\$ITEM\" ]]; then
+          ls -la --color=always \"\$ITEM\" 2>/dev/null | head -n 40
+        else
+          head -n 40 \"\$ITEM\" 2>/dev/null
+        fi
+      " \
+      --preview-window="right:52%:wrap")
+
+    [[ -z "$out" ]] && return 1
+
+    local key choices first_choice
+    key=$(sed -n '1p' <<< "$out")
+    choices=$(sed -n '2,$p' <<< "$out")
+
+    if [[ "$key" == "left" ]]; then
+      local_dir=$(dirname "$local_dir")
+      continue
+    fi
+
+    first_choice=$(head -n 1 <<< "$choices")
+
+    if [[ "$first_choice" == "../" ]]; then
+      local_dir=$(dirname "$local_dir")
+      continue
+    elif [[ "$first_choice" == */ && $(wc -l <<< "$choices") -eq 1 ]]; then
+      local_dir="${local_dir%/}/${first_choice%/}"
+      continue
+    fi
+
+    [[ "$key" == "right" ]] && continue
+
+    while IFS= read -r name; do
+      [[ -z "$name" || "$name" == */ ]] && continue
+      selected+="${local_dir%/}/$name"$'\n'
+    done <<< "$choices"
+
+    if [[ -n "$selected" ]]; then
+      printf "%s" "$selected"
+      return 0
+    fi
+  done
+}
+
+gd_upload_interactive() {
+  local cur_folder_id="$1"
+  local cur_folder_name="${2:-My Drive}"
+
+  # Step 1: Ranger-style local file selection (starts in current working directory)
+  local picked
+  picked=$(pick_local_files "$PWD") || return 0
 
   local token
   token=$(get_access_token) || return 1
 
+  # Step 2: Select destination Google Drive folder
+  local folder_list options target_choice target_id
+  folder_list=$(curl -sS -G "https://www.googleapis.com/drive/v3/files" \
+    -H "Authorization: Bearer ${token}" \
+    --data-urlencode "q=mimeType = 'application/vnd.google-apps.folder' and trashed = false" \
+    --data-urlencode "orderBy=name" \
+    --data-urlencode "fields=files(id,name)" \
+    --data-urlencode "pageSize=500" | \
+    jq -r '.files[]? | "\(.id)\t📁 \(.name)"')
+
+  options="root\t/ (My Drive)"
+  if [[ -n "$cur_folder_id" && "$cur_folder_id" != "root" ]]; then
+    options="$cur_folder_id\t[Current] 📁 $cur_folder_name\n$options"
+  fi
+  [[ -n "$folder_list" ]] && options="$options\n$folder_list"
+
+  target_choice=$(echo -e "$options" | fzf \
+    --height=50% \
+    --layout=reverse \
+    --border=rounded \
+    --delimiter='\t' \
+    --with-nth=2 \
+    --pointer="▶" \
+    --header="Choose destination folder in Google Drive  •  [Enter] Upload  •  [Esc] Cancel" \
+    --prompt="Upload to > ")
+
+  [[ -z "$target_choice" ]] && return 0
+  target_id=$(cut -f1 <<< "$target_choice")
+
+  # Step 3: Upload selected files into chosen folder
   while IFS= read -r filepath; do
     [[ -z "$filepath" || ! -f "$filepath" ]] && continue
     local fname
@@ -406,7 +500,7 @@ gd_upload_interactive() {
 
     local boundary="-------GDbashBoundary$(date +%s%N)"
     local meta_json
-    meta_json=$(jq -nc --arg name "$fname" --arg parent "$parent_id" '{name: $name, parents: [$parent]}')
+    meta_json=$(jq -nc --arg name "$fname" --arg parent "$target_id" '{name: $name, parents: [$parent]}')
 
     local body_file="$STATE_DIR/upload_body.bin"
     {
@@ -429,7 +523,7 @@ gd_upload_interactive() {
     fi
   done <<< "$picked"
 
-  rm -f "$CACHE_DIR/${parent_id}.tsv"
+  rm -f "$CACHE_DIR/${cur_folder_id}.tsv" "$CACHE_DIR/${target_id}.tsv"
   read -r -p "Press Enter to return to browser... " _
 }
 
@@ -445,6 +539,7 @@ browse_drive() {
   while true; do
     local depth=${#STACK_IDS[@]}
     local cur_id="${STACK_IDS[$((depth - 1))]}"
+    local cur_name="${STACK_NAMES[$((depth - 1))]}"
     local breadcrumb
     breadcrumb=$(IFS='/'; echo "/${STACK_NAMES[*]}")
 
@@ -500,7 +595,7 @@ browse_drive() {
         force_refresh=1
         ;;
       ctrl-u)
-        gd_upload_interactive "$cur_id"
+        gd_upload_interactive "$cur_id" "$cur_name"
         force_refresh=1
         ;;
       ctrl-d)
