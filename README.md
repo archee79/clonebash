@@ -1,13 +1,13 @@
-# GDbash
+# clonebash
 
 A fast, keyboard-driven, `ranger`-style Google Drive CLI file browser written in Bash. Built on `fzf`, `curl`, and `jq` with OAuth 2.0 + PKCE authentication, live two-pane previews, and a built-in self-updater.
 
 ```text
-   __________  __               __  
-  / ____/ __ \/ /_  ____ ______/ /_ 
- / / __/ / / / __ \/ __ `/ ___/ __ \
-/ /_/ / /_/ / /_/ / /_/ (__  ) / / /
-\____/_____/_.___/\__,_/____/_/ /_/ 
+       __                 __               __  
+  ____/ /___  ____  ___  / /_  ____ ______/ /_ 
+ / __/ / __ \/ __ \/ _ \/ __ \/ __ `/ ___/ __ \
+/ /_/ / /_/ / / / /  __/ /_/ / /_/ (__  ) / / /
+\__/_/\____/_/ /_/\___/_.___/\__,_/____/_/ /_/ 
 ```
 
 ---
@@ -26,7 +26,7 @@ A fast, keyboard-driven, `ranger`-style Google Drive CLI file browser written in
 * **Folder & File Management:** Create new folders inside the active directory (`Ctrl+N`) and move single or multi-selected files and folders to Google Drive Trash (`Ctrl+X`) with confirmation.
 * **Global Google Drive Search (`Ctrl+S`):** Search across your entire Drive by name, preview matches, download files, or jump straight into a matching folder.
 * **Fast Session Caching:** Directory listings are cached per session in `/tmp` for instant back-and-forth navigation, with on-demand refresh (`Ctrl+R`).
-* **Built-in Self-Updater (`gdbash update`):** Pulls and installs the latest release directly from GitHub.
+* **Built-in Self-Updater (`clonebash update`):** Pulls and installs the latest release directly from GitHub.
 * **Secure OAuth 2.0 + PKCE:** Authenticates locally via a temporary loopback HTTP listener with automatic token refresh.
 
 ---
@@ -66,18 +66,26 @@ sudo pacman -S curl jq fzf python figlet
 
 ## Installation
 
+### One-Line Install (`~/.local/bin`)
+
+```bash
+mkdir -p ~/.local/bin && curl -fsSL [https://raw.githubusercontent.com/archee79/clonebash/main/clonebash](https://raw.githubusercontent.com/archee79/clonebash/main/clonebash) -o ~/.local/bin/clonebash && chmod +x ~/.local/bin/clonebash
+```
+
+### Clone Repository
+
 1. Clone the repository and make the script executable:
 
 ```bash
-git clone https://github.com/archee79/gdbash.git
-cd gdbash
-chmod +x gdbash
+git clone [https://github.com/archee79/clonebash.git](https://github.com/archee79/clonebash.git)
+cd clonebash
+chmod +x clonebash
 ```
 
-2. *(Optional)* Move or symlink `gdbash` into your `$PATH`:
+2. *(Optional)* Move or symlink `clonebash` into your `$PATH`:
 
 ```bash
-sudo ln -s "$(pwd)/gdbash" /usr/local/bin/gdbash
+sudo ln -s "$(pwd)/clonebash" /usr/local/bin/clonebash
 ```
 
 ---
@@ -88,7 +96,7 @@ sudo ln -s "$(pwd)/gdbash" /usr/local/bin/gdbash
 2. Create or select a project and enable the **Google Drive API**.
 3. Go to **Credentials → Create Credentials → OAuth client ID**.
 4. Choose **Desktop app** as the Application type and copy your **Client ID** and **Client Secret**.
-5. Run `gdbash` for the first time—it will prompt you for your Client ID and Client Secret, save them with `600` permissions to `~/.config/gdbash/credentials.env`, and open your browser to authorize access.
+5. Run `clonebash` for the first time—it will prompt you for your Client ID and Client Secret, save them with `600` permissions to `~/.config/clonebash/credentials.env`, and open your browser to authorize access.
 
 ---
 
@@ -97,18 +105,18 @@ sudo ln -s "$(pwd)/gdbash" /usr/local/bin/gdbash
 Launch the browser:
 
 ```bash
-./gdbash
+clonebash
 ```
 
 ### CLI Commands
 
 | Command | Description |
 | :--- | :--- |
-| `gdbash` | Launch the interactive Google Drive file browser |
-| `gdbash update` | Update `gdbash` to the latest version from GitHub |
-| `gdbash auth login` | Re-run OAuth 2.0 browser authentication |
-| `gdbash auth logout` | Remove saved tokens (`~/.config/gdbash/tokens.json`) |
-| `gdbash --help` | Display usage info and download directory path |
+| `clonebash` | Launch the interactive Google Drive file browser |
+| `clonebash update` | Update `clonebash` to the latest version from GitHub |
+| `clonebash auth login` | Re-run OAuth 2.0 browser authentication |
+| `clonebash auth logout` | Remove saved tokens (`~/.config/clonebash/tokens.json`) |
+| `clonebash --help` | Display usage info and download directory path |
 
 ### Keybindings
 
@@ -126,7 +134,7 @@ Launch the browser:
 | `Ctrl+X` | Move selected file(s) or folder(s) to Google Drive Trash |
 | `Ctrl+S` | Global search across Google Drive |
 | `Ctrl+R` | Force refresh current folder cache |
-| `Esc` / `Ctrl+C` | Quit `GDbash` |
+| `Esc` / `Ctrl+C` | Quit `clonebash` |
 
 #### Local File Upload Picker (`Ctrl+U`)
 
@@ -141,10 +149,10 @@ Launch the browser:
 
 ## Configuration & Storage
 
-* **Credentials:** `~/.config/gdbash/credentials.env` (`chmod 600`)
-* **OAuth Tokens:** `~/.config/gdbash/tokens.json` (`chmod 600`)
-* **Default Download Directory:** `~/Downloads/GDbash` (override by setting `export GDBASH_DOWNLOAD_DIR="/your/path"`)
-* **Session Cache:** Temporary `/tmp/gdbash_run.*` directory automatically cleaned up on exit.
+* **Credentials:** `~/.config/clonebash/credentials.env` (`chmod 600`)
+* **OAuth Tokens:** `~/.config/clonebash/tokens.json` (`chmod 600`)
+* **Default Download Directory:** `~/Downloads/clonebash` (override by setting `export CLONEBASH_DOWNLOAD_DIR="/your/path"`)
+* **Session Cache:** Temporary `/tmp/clonebash_run.*` directory automatically cleaned up on exit.
 
 ---
 
